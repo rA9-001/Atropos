@@ -3,16 +3,24 @@
 > *Atropos* (Ἄτροπος) — the eldest of the three Fates. Clotho spins the thread of life, Lachesis
 > measures it, and Atropos, "she who cannot be turned", cuts it.
 
-Ends programs that stopped responding, and opens even when the PC is at its limit. One 44 KB
+Ends programs that stopped responding, and opens even when the PC is at its limit. One 42 KB
 executable for Windows, no installer, no runtime, no settings file. Also runs on Linux.
 
 <img src="docs/atropos.png" alt="The Atropos window: a list of tasks with CPU load and memory, one of them being closed, and the End now button" width="460">
 
 ## Install
 
-[Download `atropos.exe`](https://github.com/rA9-001/Atropos/releases/latest), put it wherever you
-want it to live, and run it. Pin it to the taskbar, so that it is one click away when you need
-it. To remove it, delete the file: it writes nothing to disk or to the registry.
+| System | Download |
+| --- | --- |
+| **Windows** | [`atropos-windows.exe`](https://github.com/rA9-001/Atropos/releases/latest/download/atropos-windows.exe) |
+| **Linux** | [`atropos-linux`](https://github.com/rA9-001/Atropos/releases/latest/download/atropos-linux), see [below](#linux) |
+
+There is nothing to install: put the file wherever you want it to live, and run it. Pin it to the
+taskbar, so that it is close when you need it. To remove it, delete the file: it writes nothing to
+disk or to the registry.
+
+On Windows, Atropos always runs as administrator, so that it can end services and the programs of
+other users too. Windows asks for your permission at every start.
 
 SmartScreen warns about the download because the binary is not code-signed — *More info → Run
 anyway*, or build it yourself.
@@ -42,9 +50,8 @@ The list keeps its order while the mouse is over it, so that nothing moves under
    cannot restart the others. The list shows how many are left. Unsaved work is lost.
 3. **Ended.** Only shown once Windows no longer lists any of the processes.
 
-If Windows refuses, the button turns into **As administrator**: Atropos restarts with those
-rights, after you agree, and ends the task. Processes that Windows cannot run without are never
-ended, not even then. If you end the desktop (`explorer.exe`), Atropos brings it back.
+Processes that Windows cannot run without are never ended. If you end the desktop
+(`explorer.exe`), Atropos brings it back.
 
 ## What it costs
 
@@ -58,7 +65,8 @@ Measured on Windows 11 with an i9-10850K and about 300 processes:
 | CPU while minimised | 0 — not a single cycle |
 | Memory (private) | 3.3 MB |
 
-"Every core at 100 %" means 40 threads computing without a pause on 20 logical cores.
+"Every core at 100 %" means 40 threads computing without a pause on 20 logical cores. The time
+counts from when Atropos starts, which is after you answered Windows' question.
 
 How it gets there:
 
@@ -81,9 +89,14 @@ How it gets there:
 
 ## Linux
 
+```
+chmod +x atropos-linux && ./atropos-linux
+```
+
 The same window over X11, which also works on Wayland desktops through XWayland. Programs are
 asked with `SIGTERM` and ended with `SIGKILL`. There is one list for all, whether they have a
-window or not, and no administrator button; start it with `sudo` instead.
+window or not. Linux does not ask for administrator rights by itself; start Atropos with `sudo` to
+end the programs of other users.
 
 ## Building
 
