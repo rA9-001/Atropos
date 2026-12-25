@@ -1,6 +1,5 @@
 //! The window and the one timer that drives it.
 
-mod admin;
 mod apps;
 mod shears;
 mod snapshot;
@@ -67,7 +66,6 @@ const LOAD_WIDTH: i32 = 56;
 const STATUS_WIDTH: i32 = 130;
 const BUTTON_WIDTH: i32 = 136;
 const BUTTON_HEIGHT: i32 = 32;
-const SHIELD: i32 = 16;
 const SCROLL_BAR: i32 = 5;
 /// The part of the right edge that reacts to the mouse.
 const SCROLL_AREA: i32 = 14;
@@ -109,7 +107,6 @@ enum Action {
     End,
     /// Do not wait for the program any longer.
     EndNow,
-    Elevate,
 }
 
 /// Everything about the window itself.
@@ -125,7 +122,6 @@ struct App {
     /// Wheel movement that was too small for a whole line.
     wheel: Cell<i32>,
     admin: Cell<bool>,
-    shield: Cell<HICON>,
     state: RefCell<State>,
 }
 
@@ -162,7 +158,6 @@ static APP: App = App {
     held: Cell::new(Held::Nothing),
     wheel: Cell::new(0),
     admin: Cell::new(false),
-    shield: Cell::new(null_mut()),
     state: RefCell::new(State {
         snapshot: Snapshot::new(),
         processes: [const { Processes::new() }; 2],
@@ -181,24 +176,19 @@ static APP: App = App {
 /// Runs until the user quits and returns the exit code.
 pub fn run() -> u32 {
     unsafe {
-        // Atropos can run as administrator, so never load a DLL from its own folder.
+        // Atropos runs as administrator, so never load a DLL from its own folder.
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
         get_ahead();
         // Nothing is typed here, and without input methods Windows loads 24 DLLs instead of 35.
         ImmDisableIME(u32::MAX);
 
-        let passed_on = admin::passed_on();
-        let mut position = None;
         let running = FindWindowW(CLASS, null());
         if !running.is_null() {
-            if passed_on.is_none() {
-                AllowSetForegroundWindow(ASFW_ANY);
-                PostMessageW(running, WM_SHOW, 0, 0);
-                return 0;
-            }
-            position = Some(replace(running));
+            AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(running, WM_SHOW, 0, 0);
+            return 0;
         }
-        APP.admin.set(admin::use_rights());
+        APP.admin.set(shears::use_rights());
 
         let instance = GetModuleHandleW(null());
         let mut class: WNDCLASSEXW = zeroed();
@@ -235,20 +225,14 @@ pub fn run() -> u32 {
         if window.is_null() {
             return 1;
         }
-        // A second instance may have fewer rights than this one.
-        ChangeWindowMessageFilterEx(window, WM_SHOW, MSGFLT_ALLOW, null_mut());
 
         let dwm = Dwm::load();
         dwm.set(window, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, 1);
         dwm.set(window, DWMWA_CAPTION_COLOR as u32, BACKGROUND);
         APP.state.borrow_mut().dwm = dwm;
 
-        place(window, position);
+        place(window);
         tick(window);
-        if let Some(id) = passed_on {
-            select(window, id);
-            press(window);
-        }
         ShowWindow(window, SW_SHOWNORMAL);
         SetForegroundWindow(window);
 
@@ -278,22 +262,6 @@ unsafe fn get_ahead() {
             (&raw const state).cast(),
             size_of_val(&state) as u32,
         );
-    }
-}
-
-/// Closes the instance this one takes over from and returns where it was.
-unsafe fn replace(running: HWND) -> RECT {
-    unsafe {
-        let mut area: RECT = zeroed();
-        GetWindowRect(running, &mut area);
-        PostMessageW(running, WM_CLOSE, 0, 0);
-        for _ in 0..200 {
-            if FindWindowW(CLASS, null()).is_null() {
-                break;
-            }
-            Sleep(10);
-        }
-        area
     }
 }
 
@@ -514,7 +482,6 @@ impl State {
         match task.ending.map(|slot| self.endings.get(slot).phase()) {
             None => Action::End,
             Some(Phase::Closing) => Action::EndNow,
-            Some(Phase::Denied) if !APP.admin.get() => Action::Elevate,
             Some(_) => Action::Nothing,
         }
     }
@@ -559,10 +526,6 @@ unsafe fn set_timer(window: HWND, interval: u32) {
     }
 }
 
-unsafe fn select(window: HWND, id: Id) {
-    unsafe { look(window, |view, _| view.select(Some(id))) };
-}
-
 /// Changes what part of the list is shown or selected.
 unsafe fn look(window: HWND, change: impl FnOnce(&mut View, &[Task])) {
     let state = &mut *APP.state.borrow_mut();
@@ -582,11 +545,6 @@ unsafe fn press(window: HWND) {
                 if let Some(slot) = ending {
                     state.endings.list()[slot as usize].hurry(now);
                 }
-            }
-            (Action::Elevate, Some(task)) => {
-                // Shows a dialog, and the window goes on working behind it.
-                drop(state);
-                return admin::restart(window, task.id);
             }
             _ => return,
         }
@@ -675,15 +633,11 @@ unsafe fn redraw(window: HWND) {
     unsafe { InvalidateRect(window, null(), 0) };
 }
 
-/// Shows the window where `position` is, by default in the middle of the
-/// screen the mouse is on.
-unsafe fn place(window: HWND, position: Option<RECT>) {
+/// Puts the window in the middle of the screen the mouse is on.
+unsafe fn place(window: HWND) {
     unsafe {
         let mut at: POINT = zeroed();
         GetCursorPos(&mut at);
-        if let Some(area) = position {
-            (at.x, at.y) = (area.left, area.top);
-        }
         let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
         let mut info: MONITORINFO = zeroed();
         info.cbSize = size_of::<MONITORINFO>() as u32;
@@ -695,17 +649,15 @@ unsafe fn place(window: HWND, position: Option<RECT>) {
         set_dpi(GetDpiForWindow(window));
 
         let size = outer_size(WIDTH, HEIGHT);
-        let area = position.unwrap_or_else(|| {
-            let height = size.y.min(work.bottom - work.top);
-            let left = (work.left + work.right - size.x) / 2;
-            let top = (work.top + work.bottom - height) / 2;
-            RECT {
-                left,
-                top,
-                right: left + size.x,
-                bottom: top + height,
-            }
-        });
+        let height = size.y.min(work.bottom - work.top);
+        let left = (work.left + work.right - size.x) / 2;
+        let top = (work.top + work.bottom - height) / 2;
+        let area = RECT {
+            left,
+            top,
+            right: left + size.x,
+            bottom: top + height,
+        };
         move_to(window, &area);
     }
 }
@@ -1121,20 +1073,7 @@ unsafe fn draw_footer(state: &State, now: u64) {
         label.push(match action {
             Action::Nothing | Action::End => "End task",
             Action::EndNow => "End now",
-            Action::Elevate => "As administrator",
         });
-        if action == Action::Elevate {
-            let size = scale(SHIELD);
-            if APP.shield.get().is_null() {
-                let shield = LoadImageW(null_mut(), IDI_SHIELD, IMAGE_ICON, size, size, LR_SHARED);
-                APP.shield.set(shield);
-            }
-            let x = button.left + scale(GAP);
-            let y = (button.top + button.bottom - size) / 2;
-            let (strip, shield) = (APP.strip.get(), APP.shield.get());
-            DrawIconEx(strip, x, y, shield, size, size, 0, null_mut(), DI_NORMAL);
-            button.left += size + scale(GAP);
-        }
         let color = if action == Action::Nothing { DIM } else { TEXT };
         write(&button, TA_CENTER, color, &label);
     }

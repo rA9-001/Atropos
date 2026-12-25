@@ -2,7 +2,7 @@ name: CI
 
 # Pushing a version tag also publishes a release with both executables:
 #
-#   git tag v0.1.0 && git push origin v0.1.0
+#   git tag v0.2.0 && git push origin v0.2.0
 
 on:
   push:
@@ -18,9 +18,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            file: atropos.exe
+            built: atropos.exe
+            file: atropos-windows.exe
           - os: ubuntu-22.04
-            file: atropos
+            built: atropos
+            file: atropos-linux
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -31,10 +33,11 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+      - run: mv target/release/${{ matrix.built }} ${{ matrix.file }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.file }}
-          path: target/release/${{ matrix.file }}
+          path: ${{ matrix.file }}
           if-no-files-found: error
 
   release:
@@ -47,7 +50,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - run: gh release create "$TAG" atropos.exe atropos --title "Atropos $TAG" --generate-notes
+      - run: |
+          files="https://github.com/$GH_REPO/releases/download/$TAG"
+          gh release create "$TAG" atropos-windows.exe atropos-linux \
+            --title "Atropos $TAG" --generate-notes --notes "| System | Download |
+          | --- | --- |
+          | **Windows** | [atropos-windows.exe]($files/atropos-windows.exe) |
+          | **Linux** | [atropos-linux]($files/atropos-linux) |"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

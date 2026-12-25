@@ -17,6 +17,20 @@ use crate::tasks::Id;
 /// Exit code of everything that is ended here, the same that `taskkill` uses.
 const EXIT_CODE: u32 = 1;
 
+const SE_DEBUG_PRIVILEGE: u32 = 20;
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn RtlAdjustPrivilege(privilege: u32, enable: u8, thread: u8, was: *mut u8) -> i32;
+}
+
+/// Only administrators have this privilege. Without it, not even they can end
+/// services. Returns whether this process has it now.
+pub fn use_rights() -> bool {
+    let mut was = 0;
+    unsafe { RtlAdjustPrivilege(SE_DEBUG_PRIVILEGE, 1, 0, &mut was) == 0 }
+}
+
 /// What came of opening a process.
 enum Process {
     Open(HANDLE),
@@ -47,18 +61,23 @@ fn open(id: Id) -> Process {
     }
 }
 
+/// Whether Windows stops with a blue screen when this process ends. If Windows
+/// does not say, better be wrong than sorry.
+fn is_critical(process: HANDLE) -> bool {
+    let mut critical = 0;
+    let known = unsafe { IsProcessCritical(process, &mut critical) } != 0;
+    critical != 0 || !known
+}
+
 /// Ends every member that has not been ended yet, or none if one of them must
 /// not end. Returns the phase that follows from that.
 pub fn cut(members: &mut [Member]) -> Phase {
     // Look first: a task is not to be left half ended.
     for member in members.iter().filter(|member| !member.cut) {
         if let Process::Open(process) = open(member.id) {
-            let mut critical = 0;
-            let known = unsafe { IsProcessCritical(process, &mut critical) } != 0;
+            let critical = is_critical(process);
             unsafe { CloseHandle(process) };
-            // Windows stops with a blue screen when one of these ends, so better
-            // be wrong than sorry.
-            if critical != 0 || !known {
+            if critical {
                 return Phase::Critical;
             }
         }
@@ -90,7 +109,8 @@ pub fn desktop() -> u32 {
     pid
 }
 
-/// Brings the desktop and the taskbar back after they were ended.
+/// Brings the desktop and the taskbar back after they were ended. Explorer
+/// notices by itself that it was started as administrator and gives that up.
 pub fn start_desktop() {
     unsafe {
         let mut path = [0; 260];
@@ -121,7 +141,10 @@ pub fn start_desktop() {
 
 #[cfg(test)]
 mod tests {
+    use super::super::snapshot::Snapshot;
     use super::*;
+    use crate::tasks::Name;
+    use crate::tasks::tests::snapshot;
     use std::process::{Child, Command, Stdio};
 
     /// A program without a window that would run for half a minute.
@@ -156,6 +179,38 @@ mod tests {
         // Once more, with a process that is gone: nothing to complain about.
         members[0].cut = false;
         assert_eq!(cut(&mut members), Phase::Ending);
+    }
+
+    /// Only looks. Normal users may not even do that, so this needs an
+    /// administrator, as on GitHub's machines, to say anything.
+    #[test]
+    fn knows_which_processes_windows_cannot_run_without() {
+        let look = |pid| unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            (!process.is_null()).then(|| {
+                let critical = is_critical(process);
+                CloseHandle(process);
+                critical
+            })
+        };
+        let (mut child, _) = victim();
+        assert_eq!(look(child.id()), Some(false));
+        child.kill().unwrap();
+        assert!(is_critical(null_mut()));
+
+        if !use_rights() {
+            let ci = std::env::var_os("CI").is_some();
+            assert!(!ci, "GitHub's machines are expected to be administrators");
+            return eprintln!("not an administrator, so only half of this was tested");
+        }
+        let mut processes = snapshot(&[]);
+        assert!(Snapshot::new().read(&mut processes));
+        for name in ["csrss.exe", "wininit.exe", "services.exe"] {
+            let name = Name::new(name.encode_utf16());
+            let mut found = processes.list().iter().filter(|p| p.name == name);
+            let found = found.next().expect("runs on every Windows");
+            assert_eq!(look(found.id.pid), Some(true));
+        }
     }
 
     #[test]
