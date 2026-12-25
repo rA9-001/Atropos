@@ -199,6 +199,8 @@ mod tests {
         assert!(is_critical(null_mut()));
 
         if !use_rights() {
+            let ci = std::env::var_os("CI").is_some();
+            assert!(!ci, "GitHub's machines are expected to be administrators");
             return eprintln!("not an administrator, so only half of this was tested");
         }
         let mut processes = snapshot(&[]);
